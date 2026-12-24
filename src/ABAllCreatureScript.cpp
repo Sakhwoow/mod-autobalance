@@ -289,6 +289,19 @@ void AutoBalance_AllCreatureScript::OnAllCreatureUpdate(Creature* creature, uint
     // update map data before making creature changes
     UpdateMapDataIfNeeded(creature->GetMap());
 
+    // Timewalking mode never scales anything outside a TW LFG instance, so there is nothing to reset
+    // there either. Without this gate ResetCreatureIfNeeded ran once for every creature of a regular
+    // raid or dungeon (OnCreatureSelectLevel returns early and the creature stays "brand new"), and put
+    // level, health, mana and armor back to template values on top of whatever the encounter script had
+    // set. Yogg-Saron's Descend Into Madness portals keep their destination in the armor value, so they
+    // stopped teleporting.
+    if (timewalkingMode &&
+        (timewalkingMapIds.find(creature->GetMap()->GetId()) == timewalkingMapIds.end() ||
+         !GetMapInfo(creature->GetMap())->isLFGInstance))
+    {
+        return;
+    }
+
     // If the config is out of date and the creature was reset, run modify against it
     if (ResetCreatureIfNeeded(creature))
     {
