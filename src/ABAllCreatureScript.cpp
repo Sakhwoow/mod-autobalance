@@ -9,6 +9,22 @@
 
 #include "MapMgr.h"
 
+#include <algorithm>
+
+namespace
+{
+    // Carries the current health over to a new maximum, keeping the percentage.
+    // A creature that has any health left never ends up at 0: with RegenHealth = 0 it would
+    // stay there forever and look like a corpse while still being DeathState::Alive.
+    uint32 CarryOverHealth(uint32 health, uint32 oldMaxHealth, uint32 newMaxHealth)
+    {
+        if (!health || !oldMaxHealth)
+            return 0;
+
+        return std::max<uint32>(1, uint32(double(newMaxHealth) * health / oldMaxHealth));
+    }
+}
+
 void AutoBalance_AllCreatureScript::OnBeforeCreatureSelectLevel(const CreatureTemplate* /*creatureTemplate*/, Creature* creature, uint8& level)
 {
     Map* creatureMap = creature->GetMap();
@@ -178,7 +194,11 @@ void AutoBalance_AllCreatureScript::OnCreatureAddWorld(Creature* creature)
         AutoBalanceCreatureInfo* creatureABInfo = creature->CustomData.GetDefault<AutoBalanceCreatureInfo>("AutoBalanceCreatureInfo");
 
         // final checks on the creature before spawning
-        if (isCreatureRelevant(creature))
+        // initialMaxHealth is only filled in by OnCreatureSelectLevel. In Timewalking mode that hook skips
+        // every instance that was not entered via the TW LFG queue, so there is nothing to validate against:
+        // applying the zeroes here set level 0 and max health 1, which wiped the health of everything that
+        // spawns below 100% (heroic Thrall, Vaelastrasz, Valithria, Jaina/Sylvanas in Halls of Reflection).
+        if (creatureABInfo->initialMaxHealth && isCreatureRelevant(creature))
         {
             // level check
             if (creature->GetLevel() != creatureABInfo->selectedLevel && !creature->IsSummon())
@@ -195,10 +215,10 @@ void AutoBalance_AllCreatureScript::OnCreatureAddWorld(Creature* creature)
             if (creature->GetMaxHealth() != creatureABInfo->initialMaxHealth)
             {
 
-                float oldMaxHealth = creature->GetMaxHealth();
-                float healthPct = creature->GetHealthPct();
+                uint32 oldMaxHealth = creature->GetMaxHealth();
+                uint32 oldHealth = creature->GetHealth();
                 creature->SetMaxHealth(creatureABInfo->initialMaxHealth);
-                creature->SetHealth(creature->GetMaxHealth() * (healthPct / 100));
+                creature->SetHealth(CarryOverHealth(oldHealth, oldMaxHealth, creature->GetMaxHealth()));
 
                 LOG_DEBUG("module.AutoBalance", "AutoBalance_AllCreatureScript::OnCreatureAddWorld: Creature {} ({}) | had its max health changed from ({})->({}) just after being added to the world.",
                     creature->GetName(),
@@ -381,9 +401,10 @@ bool AutoBalance_AllCreatureScript::ResetCreatureIfNeeded(Creature* creature)
         CreatureBaseStats const* origCreatureBaseStats = sObjectMgr->GetCreatureBaseStats(unmodifiedLevel, creatureTemplate->unit_class);
 
         // health
-        float currentHealthPercent = (float)creature->GetHealth() / (float)creature->GetMaxHealth();
+        uint32 oldHealth = creature->GetHealth();
+        uint32 oldMaxHealth = creature->GetMaxHealth();
         creature->SetMaxHealth(origCreatureBaseStats->GenerateHealth(creatureTemplate));
-        creature->SetHealth((float)origCreatureBaseStats->GenerateHealth(creatureTemplate) * currentHealthPercent);
+        creature->SetHealth(CarryOverHealth(oldHealth, oldMaxHealth, creature->GetMaxHealth()));
 
         // mana
         if (creature->getPowerType() == POWER_MANA && creature->GetPower(POWER_MANA) >= 0 && creature->GetMaxPower(POWER_MANA) > 0)
@@ -1268,7 +1289,7 @@ void AutoBalance_AllCreatureScript::ModifyCreatureAttributes(Creature* creature)
     {
         if (prevHealth && prevMaxHealth)
         {
-            scaledCurHealth = float(newFinalHealth) / float(prevMaxHealth) * float(prevHealth);
+            scaledCurHealth = CarryOverHealth(prevHealth, prevMaxHealth, newFinalHealth);
             LOG_DEBUG("module.AutoBalance_StatGeneration", "AutoBalance_AllCreatureScript::ModifyCreatureAttributes: Creature {} ({}) | scaledCurHealth ({}) = float(newFinalHealth) ({}) / float(prevMaxHealth) ({}) * float(prevHealth) ({})",
                 creature->GetName(),
                 creatureABInfo->selectedLevel,
